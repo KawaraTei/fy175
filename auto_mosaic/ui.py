@@ -74,6 +74,7 @@ PREVIEW_ZOOM_LEVELS = (1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
 
 
 class MaskPreviewLabel(QLabel):
+    edit_frame_width = 4
     stroke_requested = Signal(QPointF, QPointF, bool)
     stroke_started = Signal()
     stroke_finished = Signal()
@@ -84,6 +85,9 @@ class MaskPreviewLabel(QLabel):
         super().__init__(text)
         self.mask_editing = False
         self.image_rect = QRectF()
+        self.pan_offset = QPointF()
+        self.pan_position: QPointF | None = None
+        self.show_edit_frame = False
         self.last_position: QPointF | None = None
         self.brush_position: QPointF | None = None
         self.brush_diameter = 0.0
@@ -101,22 +105,65 @@ class MaskPreviewLabel(QLabel):
             return
         super().wheelEvent(event)
 
-    def set_mask_editing(self, editing: bool) -> None:
+    def set_mask_editing(self, editing: bool, *, show_frame: bool | None = None) -> None:
+        self.show_edit_frame = editing if show_frame is None else show_frame
+        self.update()
+        if self.mask_editing == editing:
+            return
         self.mask_editing = editing
         self.last_position = None
         self.setMouseTracking(editing)
         if not editing:
             self.brush_position = None
-        self.setCursor(
-            Qt.CursorShape.CrossCursor if editing else Qt.CursorShape.ArrowCursor
-        )
+        self._update_cursor()
+
+    def _update_cursor(self) -> None:
+        if self.pan_position is not None:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.CrossCursor if self.mask_editing else Qt.CursorShape.ArrowCursor)
+
+    def reset_position(self) -> None:
+        self.pan_offset = QPointF()
+        self.pan_position = None
+        self.brush_position = None
+        self.image_rect = QRectF()
+        self._update_cursor()
         self.update()
 
-    def set_image_rect(self, rect: QRectF) -> None:
-        self.image_rect = rect
-        if self.brush_position is not None and not rect.contains(self.brush_position):
+    def place_pixmap(self, pixmap: QPixmap, zoom_anchor: tuple[QPointF, QPointF] | None = None) -> None:
+        self.setPixmap(pixmap)
+        self.image_rect = QRectF(0, 0, pixmap.width(), pixmap.height())
+        if zoom_anchor is not None:
+            position, normalized = zoom_anchor
+            self.pan_offset = QPointF(
+                position.x() - self.width() / 2 + (0.5 - normalized.x()) * pixmap.width(),
+                position.y() - self.height() / 2 + (0.5 - normalized.y()) * pixmap.height(),
+            )
+        self._position_image()
+
+    def _position_image(self) -> None:
+        def bounded_offset(offset: float, viewport: int, image: float) -> float:
+            # Keep a strip within reach, even after dragging beyond the viewport.
+            visible = min(32, viewport / 2, image / 2)
+            limit = (viewport + image) / 2 - visible
+            return max(-limit, min(limit, offset))
+
+        self.pan_offset = QPointF(
+            bounded_offset(self.pan_offset.x(), self.width(), self.image_rect.width()),
+            bounded_offset(self.pan_offset.y(), self.height(), self.image_rect.height()),
+        )
+        centered = QPointF((self.width() - self.image_rect.width()) / 2,
+                           (self.height() - self.image_rect.height()) / 2)
+        self.image_rect.moveTopLeft((centered + self.pan_offset).toPoint())
+        if self.brush_position is not None and not self.image_rect.contains(self.brush_position):
             self.brush_position = None
         self.update()
+
+    def _pan_to(self, position: QPointF) -> None:
+        self.pan_offset += position - self.pan_position
+        self.pan_position = position
+        self._position_image()
 
     def set_brush_diameter(self, diameter: float) -> None:
         self.brush_diameter = max(1.0, diameter)
@@ -128,6 +175,17 @@ class MaskPreviewLabel(QLabel):
         self.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self.pan_position is not None:
+            event.accept()
+            return
+        if (event.button() == Qt.MouseButton.RightButton and not self.image_rect.isEmpty()
+                and not (event.buttons() & Qt.MouseButton.LeftButton)):
+            self.pan_position = event.position()
+            self.brush_position = None
+            self._update_cursor()
+            self.update()
+            event.accept()
+            return
         if (
             self.mask_editing
             and event.button() == Qt.MouseButton.LeftButton
@@ -153,6 +211,10 @@ class MaskPreviewLabel(QLabel):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self.pan_position is not None:
+            self._pan_to(event.position())
+            event.accept()
+            return
         if self.mask_editing:
             current = event.position()
             erase = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
@@ -168,6 +230,15 @@ class MaskPreviewLabel(QLabel):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self.pan_position is not None:
+            if event.button() == Qt.MouseButton.RightButton:
+                self._pan_to(event.position())
+                self.pan_position = None
+                self._update_cursor()
+                if self.mask_editing:
+                    self._set_brush_position(event.position(), bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
+            event.accept()
+            return
         if self.mask_editing and event.button() == Qt.MouseButton.LeftButton:
             self.last_position = None
             self.stroke_finished.emit()
@@ -191,6 +262,10 @@ class MaskPreviewLabel(QLabel):
         else:
             QFrame.paintEvent(self, event)
             image_painter = QPainter(self)
+            if self.show_edit_frame:
+                half = self.edit_frame_width / 2
+                image_painter.setPen(QPen(QColor("#ff3b30"), self.edit_frame_width))
+                image_painter.drawRect(self.image_rect.adjusted(-half, -half, half, half))
             image_painter.drawPixmap(self.image_rect.topLeft(), pixmap)
             image_painter.end()
 
@@ -260,9 +335,7 @@ class AutoMosaicWindow(QMainWindow):
         self._candidate_detections = []
         self._mask_stroke_active = False
         self._mask_stroke_recorded = False
-        self.preview_image_rect = QRectF()
         self.preview_zoom_index = 0
-        self.preview_render_target_size = (0, 0)
         self.busy = False
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.analysis_generation = 0
@@ -405,7 +478,8 @@ class AutoMosaicWindow(QMainWindow):
         self.preview_label.stroke_finished.connect(self._finish_mask_stroke)
         self.preview_label.region_requested.connect(self._select_mask_region)
         self.preview_label.setToolTip(
-            f"マスク編集中: ドラッグで追加 / {option_key()}+ドラッグで削除\n"
+            "右ドラッグで表示位置を移動\n"
+            f"マスク編集中: 左ドラッグで追加 / {option_key()}+左ドラッグで削除\n"
             f"Shift+クリックでAI領域を追加 / {command_key()}+Shift+クリックで削除\n"
             "AI領域選択には現在のマスク閾値を使用します。\n"
             f"{command_key()}+Zで直前のマスク編集を元に戻します。"
@@ -773,7 +847,7 @@ class AutoMosaicWindow(QMainWindow):
             self.preview_zoom_index = 0
             self.preview_rgb = None
             self.preview_label.setPixmap(QPixmap())
-            self.preview_label.set_image_rect(QRectF())
+            self.preview_label.reset_position()
             self.preview_label.set_zoom_enabled(False)
             self.preview_label.setText("プレビュー")
             self.status_label.setText("画像を選択してください")
@@ -793,7 +867,7 @@ class AutoMosaicWindow(QMainWindow):
         self.preview_zoom_index = 0
         self.preview_rgb = None
         self.preview_label.setPixmap(QPixmap())
-        self.preview_label.set_image_rect(QRectF())
+        self.preview_label.reset_position()
         self.preview_label.set_zoom_enabled(False)
         self.preview_label.setText("プレビュー")
         self.file_count_label.setText(f"0 / {MAX_IMAGES}")
@@ -818,6 +892,7 @@ class AutoMosaicWindow(QMainWindow):
                 return
             self.current_result = None
             self.preview_zoom_index = 0
+            self.preview_label.reset_position()
             self._show_original(next_path)
             self.analysis_generation += 1
             generation = self.analysis_generation
@@ -1041,7 +1116,8 @@ class AutoMosaicWindow(QMainWindow):
         self.preview_label.set_mask_editing(
             self.mask_edit_active
             and not self.busy
-            and self.preview_mode() in {"検出範囲", "マスク範囲"}
+            and self.preview_mode() in {"検出範囲", "マスク範囲"},
+            show_frame=self.mask_edit_active,
         )
         self.preview_label.set_zoom_enabled(self.preview_rgb is not None)
         self._update_brush_display_size()
@@ -1603,19 +1679,9 @@ class AutoMosaicWindow(QMainWindow):
         self.preview_label.set_zoom_enabled(True)
         self._render_preview()
 
-    @staticmethod
-    def _clamp_preview_axis(
-        position: float, image_size: float, viewport_start: float, viewport_size: float
-    ) -> float:
-        if image_size <= viewport_size:
-            return max(
-                viewport_start,
-                min(viewport_start + viewport_size - image_size, position),
-            )
-        return max(
-            viewport_start + viewport_size - image_size,
-            min(viewport_start, position),
-        )
+    @property
+    def preview_image_rect(self) -> QRectF:
+        return self.preview_label.image_rect
 
     def _render_preview(
         self, zoom_anchor: tuple[QPointF, QPointF] | None = None
@@ -1647,43 +1713,8 @@ class AutoMosaicWindow(QMainWindow):
             Qt.TransformationMode.SmoothTransformation,
         )
 
-        target_size = (target.width(), target.height())
-        can_reuse_position = (
-            self.preview_zoom_index > 0
-            and not self.preview_image_rect.isEmpty()
-            and self.preview_render_target_size == target_size
-        )
-        if zoom_anchor is not None:
-            display_anchor, image_anchor = zoom_anchor
-            left = display_anchor.x() - image_anchor.x() * pixmap.width()
-            top = display_anchor.y() - image_anchor.y() * pixmap.height()
-        elif can_reuse_position:
-            left = self.preview_image_rect.left()
-            top = self.preview_image_rect.top()
-        else:
-            left = (target.width() - pixmap.width()) / 2
-            top = (target.height() - pixmap.height()) / 2
-
-        left = self._clamp_preview_axis(
-            left, float(pixmap.width()), 10.0, float(available_width)
-        )
-        top = self._clamp_preview_axis(
-            top, float(pixmap.height()), 10.0, float(available_height)
-        )
-        self.preview_image_rect = QRectF(
-            left, top, float(pixmap.width()), float(pixmap.height())
-        )
-        self.preview_render_target_size = target_size
-        self.preview_label.set_image_rect(self.preview_image_rect)
+        self.preview_label.place_pixmap(pixmap, zoom_anchor)
         self._update_brush_display_size()
-        if self.mask_edit_active:
-            painter = QPainter(pixmap)
-            pen = QPen(QColor("#ff3b30"))
-            pen.setWidth(4)
-            painter.setPen(pen)
-            painter.drawRect(pixmap.rect().adjusted(2, 2, -3, -3))
-            painter.end()
-        self.preview_label.setPixmap(pixmap)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

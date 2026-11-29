@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import cv2
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QSizePolicy
 
-from auto_mosaic.ui import AutoMosaicWindow, MaskPreviewLabel, PREVIEW_ZOOM_LEVELS
+from auto_mosaic.ui import MaskPreviewLabel, PREVIEW_ZOOM_LEVELS
 
 
 class VideoPreview(MaskPreviewLabel):
+    edit_frame_width = 2
     geometry_changed = Signal()
 
     def __init__(self):
@@ -28,7 +29,7 @@ class VideoPreview(MaskPreviewLabel):
             self.zoom_index = 0
             self.setPixmap(QPixmap())
             self.setText("動画を開いてください")
-            self.set_image_rect(QRectF())
+            self.reset_position()
             self.set_zoom_enabled(False)
         else:
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
@@ -39,6 +40,7 @@ class VideoPreview(MaskPreviewLabel):
 
     def reset_zoom(self):
         self.zoom_index = 0
+        self.reset_position()
         self._layout_image()
 
     def _zoom(self, position, direction):
@@ -56,30 +58,15 @@ class VideoPreview(MaskPreviewLabel):
     def _layout_image(self, anchor=None):
         if self.image is None:
             return
-        base = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        margin = 2 * self.edit_frame_width
+        available = QSize(max(1, self.width() - margin), max(1, self.height() - margin))
+        base = self.image.size().scaled(available, Qt.AspectRatioMode.KeepAspectRatio)
         zoom = PREVIEW_ZOOM_LEVELS[self.zoom_index]
         pixmap = QPixmap.fromImage(self.image).scaled(max(1, round(base.width() * zoom)),
                  max(1, round(base.height() * zoom)), Qt.AspectRatioMode.KeepAspectRatio)
-        if anchor:
-            position, normalized = anchor
-            left, top = position.x() - normalized.x() * pixmap.width(), position.y() - normalized.y() * pixmap.height()
-        elif self.zoom_index and not self.image_rect.isEmpty():
-            left, top = self.image_rect.left(), self.image_rect.top()
-        else:
-            left, top = (self.width() - pixmap.width()) / 2, (self.height() - pixmap.height()) / 2
-        left = AutoMosaicWindow._clamp_preview_axis(left, pixmap.width(), 0, self.width())
-        top = AutoMosaicWindow._clamp_preview_axis(top, pixmap.height(), 0, self.height())
-        self.set_image_rect(QRectF(left, top, pixmap.width(), pixmap.height()))
-        self.setPixmap(pixmap)
+        self.place_pixmap(pixmap, anchor)
         self.geometry_changed.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._layout_image()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.mask_editing:
-            painter = QPainter(self)
-            painter.setPen(QPen(QColor("#ff3b30"), 2))
-            painter.drawRect(self.image_rect.adjusted(1, 1, -1, -1))

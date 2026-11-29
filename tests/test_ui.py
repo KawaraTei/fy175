@@ -219,7 +219,16 @@ def test_edit_from_any_preview_and_undo_whole_strokes() -> None:
                 window._end_mask_edit(True)
             window._toggle_mask_edit()
             window.brush_size_slider.setValue(8)
-            rect = window.preview_image_rect
+            original_rect = QRectF(window.preview_image_rect)
+            start = original_rect.center().toPoint()
+            delta = QPoint(48, -30)
+            QTest.mousePress(window.preview_label, Qt.MouseButton.RightButton, pos=start)
+            QTest.mouseMove(window.preview_label, start + delta)
+            assert window.preview_image_rect == original_rect.translated(delta)
+            QTest.mouseRelease(window.preview_label, Qt.MouseButton.RightButton, pos=start + delta)
+            assert not window.mask_edit_dirty and not window.mask_undo_history
+            assert not window.edited_mask.any()
+            rect = QRectF(window.preview_image_rect)
             positions = [QPointF(rect.left() + rect.width() * x, rect.center().y()) for x in (.2, .4, .6)]
 
             def drag(modifiers):
@@ -235,6 +244,7 @@ def test_edit_from_any_preview_and_undo_whole_strokes() -> None:
                 app.processEvents()
 
             drag(Qt.KeyboardModifier.NoModifier)
+            assert window.preview_image_rect == rect
             added = window.edited_mask.copy()
             assert added[50, 32] and added[50, 64] and added[50, 96]
             assert len(window.mask_undo_history) == 1
@@ -533,13 +543,21 @@ def test_drop_multiple_images_and_analyze_selected_automatically() -> None:
         assert not window.process_button.isEnabled()
         assert window.process_current_button.isEnabled()
         assert not window.brush_size_slider.isHidden()
-        border_color = window.preview_label.pixmap().toImage().pixelColor(2, 2)
-        assert border_color.red() > 200
-        assert border_color.green() < 120
+        def check_outer_frame():
+            preview = window.preview_label
+            rendered = preview.grab().toImage()
+            corner = preview.image_rect.topLeft().toPoint()
+            scale = rendered.devicePixelRatio()
+            assert rendered.pixelColor((corner - QPoint(1, 1)) * scale).name() == "#ff3b30"
+            assert rendered.pixelColor(corner * scale) == preview.pixmap().toImage().pixelColor(0, 0)
+
+        check_outer_frame()
 
         window.brush_size_slider.setValue(4)
         center = window.preview_image_rect.center()
-        QTest.mouseMove(window.preview_label, center.toPoint())
+        hover = QMouseEvent(QEvent.Type.MouseMove, center, window.preview_label.mapToGlobal(center),
+                            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(window.preview_label, hover)
         assert window.preview_label.brush_position is not None
         assert window.preview_label.brush_diameter > 0
         QTest.mouseClick(
@@ -582,8 +600,7 @@ def test_drop_multiple_images_and_analyze_selected_automatically() -> None:
         assert np.array_equal(window.edited_mask, edited_before_preview_switch)
         assert window.preview_rgb is not None
         assert np.any(window.preview_rgb != first_pixels)
-        result_border = window.preview_label.pixmap().toImage().pixelColor(2, 2)
-        assert result_border.red() > 200
+        check_outer_frame()
         window.set_preview_mode("検出範囲")
         app.processEvents()
         assert window.mask_edit_active

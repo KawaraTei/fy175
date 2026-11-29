@@ -9,7 +9,7 @@ import queue
 
 import numpy as np
 import cv2
-from PySide6.QtCore import Qt, QTimer, QRectF
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -283,8 +283,7 @@ class LayerMosaicWindow(QMainWindow):
         self.undo_shortcut.setEnabled(self.editing and self.undo_button.isEnabled())
         can_paint = (ready and self.editing and not self.preview_busy
                      and self.view.currentText() in {"検出範囲", "マスク範囲"})
-        if self.preview.mask_editing != can_paint:
-            self.preview.set_mask_editing(can_paint)
+        self.preview.set_mask_editing(can_paint, show_frame=self.editing)
         can_save = ready and self.result is not None and not self.preview_busy and not self.editing
         if hasattr(self, "render_timer"):
             can_save = can_save and not self.render_timer.isActive()
@@ -317,6 +316,7 @@ class LayerMosaicWindow(QMainWindow):
 
         def loaded(document):
             self.document = document
+            self.preview.reset_position()
             self.original = document.original
             self.mask = self.result = self.analysis = None
             self.dirty = False
@@ -486,10 +486,7 @@ class LayerMosaicWindow(QMainWindow):
         pixmap = QPixmap.fromImage(qimage).scaled(
             max(1, self.preview.width() - 20), max(1, self.preview.height() - 20),
             Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self.preview.setPixmap(pixmap)
-        self.preview.set_image_rect(QRectF((self.preview.width() - pixmap.width()) / 2,
-                                          (self.preview.height() - pixmap.height()) / 2,
-                                          pixmap.width(), pixmap.height()))
+        self.preview.place_pixmap(pixmap)
         self.preview.set_brush_diameter(self.brush_size.value() * pixmap.width() / self.document.width)
         self._controls()
 

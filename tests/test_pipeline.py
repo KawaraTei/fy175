@@ -165,3 +165,84 @@ def test_analyze_falls_back_to_detection_box_when_no_mask_is_centered() -> None:
     assert result.mask[23, 23]
     assert not result.mask[19, 19]
     assert result.used_box_fallbacks == 1
+
+
+def _analyze_class(class_name, candidates_for_box, box=(16, 16, 48, 48)):
+    with TemporaryDirectory() as temporary:
+        source = Path(temporary) / "source.png"
+        Image.new("RGB", (64, 64), (120, 100, 80)).save(source)
+        pipeline = MosaicPipeline(Path("models"))
+
+        class Detector:
+            def detect(self, *_args):
+                return [Detection(class_name, 0.9, box)]
+
+        class Segmenter:
+            def encode(self, _image):
+                return object()
+
+            def mask_candidates_from_box(self, _embedding, prompt_box, _threshold):
+                return candidates_for_box(prompt_box)
+
+        pipeline._get_detector = lambda _mode: Detector()  # type: ignore[method-assign]
+        pipeline._get_segmenter = lambda: Segmenter()  # type: ignore[method-assign]
+        return pipeline.analyze(
+            source,
+            ProcessingSettings(
+                mode=ImageMode.ILLUSTRATION,
+                targets=frozenset({class_name}),
+                confidence_threshold=0.25,
+                mask_expansion=0,
+            ),
+        )
+
+
+def test_analyze_tightens_wide_vagina_mask_with_nested_inner_range() -> None:
+    from auto_mosaic.mask_selection import centered_inner_box
+
+    wide = np.zeros((64, 64), dtype=bool)
+    wide[16:48, 16:48] = True
+    inner = np.zeros((64, 64), dtype=bool)
+    inner[24:40, 28:36] = True
+    spur = inner.copy()
+    spur[30:34, 20:28] = True
+    box = (16, 16, 48, 48)
+    inner_box = centered_inner_box(box)
+
+    def candidates(prompt_box):
+        if prompt_box == box:
+            return [(wide, 0.95)]
+        assert prompt_box == inner_box
+        return [(spur, 0.92), (inner, 0.80)]
+
+    result = _analyze_class("vagina", candidates, box)
+    assert result.mask[30, 32]
+    assert not result.mask[20, 20]
+    assert not result.mask[32, 22]
+    assert result.used_box_fallbacks == 0
+
+
+def test_analyze_keeps_already_tight_vagina_mask() -> None:
+    tight = np.zeros((64, 64), dtype=bool)
+    tight[26:38, 30:34] = True
+    box = (16, 16, 48, 48)
+
+    def candidates(_prompt_box):
+        return [(tight, 0.9)]
+
+    result = _analyze_class("vagina", candidates, box)
+    np.testing.assert_array_equal(result.mask, tight)
+
+
+def test_analyze_does_not_tighten_penis_mask() -> None:
+    wide = np.zeros((64, 64), dtype=bool)
+    wide[16:48, 16:48] = True
+    inner = np.zeros((64, 64), dtype=bool)
+    inner[24:40, 28:36] = True
+    box = (16, 16, 48, 48)
+
+    def candidates(prompt_box):
+        return [(wide, 0.95)] if prompt_box == box else [(inner, 0.9)]
+
+    result = _analyze_class("penis", candidates, box)
+    np.testing.assert_array_equal(result.mask, wide)

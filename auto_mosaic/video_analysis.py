@@ -16,7 +16,10 @@ import numpy as np
 from auto_mosaic.detector import YoloOnnxDetector
 from auto_mosaic.domain import Detection, EffectType, ProcessingSettings
 from auto_mosaic.image_ops import apply_effect, bounded_mask
-from auto_mosaic.mask_selection import select_detection_mask
+from auto_mosaic.mask_selection import (
+    INNER_RETRY_FILL, INNER_RETRY_SCALE, centered_inner_box, choose_detection_mask,
+    detection_box_fill, select_detection_mask, select_vagina_inner_range, vagina_mask_needs_inner_range,
+)
 from auto_mosaic.model_catalog import SAM_DECODER_FILENAME, SAM_ENCODER_FILENAME, detector_for
 from auto_mosaic.segmenter import Sam2OnnxSegmenter
 from auto_mosaic.video_io import (
@@ -246,9 +249,25 @@ class VideoFrameAnalyzer:
                     embedding = self.segmenter.encode(image)
                     self.encoder_calls += 1
                 check_cancel(cancel)
-                mask, fallback = select_detection_mask(
-                    self.segmenter.mask_candidates_from_box(embedding, detection.box, settings.mask_threshold),
-                    image.shape[:2], detection.box, settings.mask_expansion, settings.mask_smoothing)
+                candidates = self.segmenter.mask_candidates_from_box(
+                    embedding, detection.box, settings.mask_threshold)
+                inner_candidates = None
+                if detection.class_name == "vagina":
+                    preview, preview_fallback = select_detection_mask(
+                        candidates, image.shape[:2], detection.box, 0, 0)
+                    if vagina_mask_needs_inner_range(preview, detection.box, preview_fallback):
+                        inner_candidates = self.segmenter.mask_candidates_from_box(
+                            embedding, centered_inner_box(detection.box), settings.mask_threshold)
+                        trial = select_vagina_inner_range(
+                            inner_candidates, None, preview, detection.box,
+                            settings.mask_expansion, settings.mask_smoothing)
+                        if trial is not None and detection_box_fill(trial, detection.box) >= INNER_RETRY_FILL:
+                            inner_candidates = (inner_candidates, self.segmenter.mask_candidates_from_box(
+                                embedding, centered_inner_box(detection.box, INNER_RETRY_SCALE),
+                                settings.mask_threshold))
+                mask, fallback = choose_detection_mask(
+                    candidates, image.shape[:2], detection.box, settings.mask_expansion,
+                    settings.mask_smoothing, detection.class_name, inner_candidates)
                 age = 0
             combined |= mask
             fallbacks += int(fallback)

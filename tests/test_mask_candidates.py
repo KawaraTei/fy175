@@ -12,7 +12,10 @@ from PySide6.QtWidgets import QApplication
 
 from auto_mosaic.domain import Detection, ProcessingResult
 from auto_mosaic.image_ops import box_mask, load_image_bgr
-from auto_mosaic.mask_selection import alternative_prompt_points, rank_alternative_masks
+from auto_mosaic.mask_selection import (
+    alternative_prompt_points, choose_detection_mask, rank_alternative_masks,
+    select_inner_detection_mask,
+)
 from auto_mosaic.pipeline import MosaicPipeline
 from auto_mosaic.sidecar import load_sidecar
 from auto_mosaic.ui import AutoMosaicWindow
@@ -60,6 +63,35 @@ class MaskCandidateTests(unittest.TestCase):
         self.assertEqual(segmenter.decoder.feed['point_labels'].tolist(), [[2, 3, 1, 0]])
         self.assertEqual(segmenter.decoder.feed['point_coords'].tolist(), [[[1, 1], [7, 7], [2, 4], [4, 4]]])
 
+    def test_inner_range_prefers_nested_thinner_region(self):
+        box = (10, 10, 50, 50)
+        current = np.zeros((60, 60), bool)
+        current[10:50, 10:50] = True
+        thin = np.zeros_like(current)
+        thin[18:42, 26:34] = True
+        spur = thin.copy()
+        spur[18:46, 25:34] = True
+        outside = np.zeros_like(current)
+        outside[18:42, 2:8] = True
+        chosen = select_inner_detection_mask(
+            [(spur, .94), (thin, .80), (outside, .99), (current, .70)],
+            current, box, 0, 0,
+        )
+        self.assertIsNotNone(chosen)
+        self.assertTrue(chosen[30, 30])
+        self.assertFalse(chosen[30, 18])
+        kept, fallback = choose_detection_mask(
+            [(current, .9)], current.shape, box, 0, 0, "penis", [(thin, .8)],
+        )
+        self.assertFalse(fallback)
+        np.testing.assert_array_equal(kept, current)
+        tightened, fallback = choose_detection_mask(
+            [(current, .9)], current.shape, box, 0, 0, "vagina", [(thin, .8)],
+        )
+        self.assertFalse(fallback)
+        self.assertTrue(tightened[30, 30])
+        self.assertFalse(tightened[12, 12])
+
     def test_pipeline_reuses_embedding_and_settings(self):
         original, alternative, box = regions()
         pipeline = MosaicPipeline(Path('models'))
@@ -92,6 +124,7 @@ class MaskCandidateTests(unittest.TestCase):
 
         try:
             self.assertFalse(window.next_mask_button.isEnabled())
+            self.assertFalse(window.inner_mask_button.isEnabled())
             with TemporaryDirectory() as folder:
                 path = Path(folder) / 'sample.png'
                 Image.new('RGB', (160, 120), (100, 130, 150)).save(path)
@@ -107,6 +140,7 @@ class MaskCandidateTests(unittest.TestCase):
                 wait()
                 window.mask_target_combo.setCurrentIndex(1)
                 self.assertTrue(window.next_mask_button.isEnabled())
+                self.assertFalse(window.inner_mask_button.isEnabled())
                 QTest.mouseClick(window.next_mask_button, Qt.MouseButton.LeftButton)
                 self.assertFalse(window.next_mask_button.isEnabled())
                 wait()
@@ -148,6 +182,58 @@ class MaskCandidateTests(unittest.TestCase):
                     wait()
                 np.testing.assert_array_equal(window.edited_mask, before)
                 self.assertTrue(window.next_mask_button.isEnabled())
+        finally:
+            window._end_mask_edit(False)
+            window.close()
+            app.processEvents()
+
+    def test_inner_range_button_toggles_and_ignores_missing_range(self):
+        app = QApplication.instance() or QApplication([])
+        window = AutoMosaicWindow()
+        window.show()
+
+        def wait():
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                app.processEvents()
+                window._poll_events()
+                if not window.busy and window.current_result is not None:
+                    return
+                sleep(.01)
+            self.fail('worker timeout')
+
+        try:
+            with TemporaryDirectory() as folder:
+                path = Path(folder) / 'sample.png'
+                Image.new('RGB', (160, 120), (100, 130, 150)).save(path)
+                wide, inner, box = regions()
+                result = ProcessingResult(
+                    path, load_image_bgr(path), wide,
+                    [Detection('vagina', .9, box)],
+                    detection_masks=[wide],
+                )
+                window.pipeline.analyze = lambda *_: result
+                window.pipeline.detection_inner_range = Mock(return_value=(wide, inner, object()))
+                window._add_image_paths([path])
+                wait()
+                self.assertTrue(window.inner_mask_button.isEnabled())
+                window.inner_mask_button.click()
+                wait()
+                np.testing.assert_array_equal(window.edited_mask, inner)
+                self.assertIn('内側の範囲', window.status_label.text())
+                window.inner_mask_button.click()
+                np.testing.assert_array_equal(window.edited_mask, wide)
+                self.assertIn('元の範囲', window.status_label.text())
+                window.pipeline.detection_inner_range.assert_called_once()
+                window._undo_mask_edit()
+                np.testing.assert_array_equal(window.edited_mask, inner)
+                window._mask_inner_ranges.clear()
+                window.pipeline.detection_inner_range.return_value = (wide, None, object())
+                before = window.edited_mask.copy()
+                window.inner_mask_button.click()
+                wait()
+                np.testing.assert_array_equal(window.edited_mask, before)
+                self.assertIn('見つかりません', window.status_label.text())
         finally:
             window._end_mask_edit(False)
             window.close()

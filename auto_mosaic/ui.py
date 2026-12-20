@@ -332,6 +332,7 @@ class AutoMosaicWindow(QMainWindow):
         self.mask_undo_history = deque()
         self.edit_detection_masks: list[np.ndarray] | None = None
         self._mask_candidates = {}
+        self._mask_inner_ranges = {}
         self._candidate_detections = []
         self._mask_stroke_active = False
         self._mask_stroke_recorded = False
@@ -622,6 +623,13 @@ class AutoMosaicWindow(QMainWindow):
             "繰り返し押すと元の候補に戻ります。Ctrl+Zで取り消せます。"
         )
         right_layout.addWidget(self.next_mask_button)
+        self.inner_mask_button = self._button("内側の範囲", self._inner_detection_mask)
+        self.inner_mask_button.setEnabled(False)
+        self.inner_mask_button.setToolTip(
+            "選んだ検出対象のマスクを、より狭い内側の範囲へ切り替えます。\n"
+            "もう一度押すと元の広い範囲に戻ります。Ctrl+Zで取り消せます。"
+        )
+        right_layout.addWidget(self.inner_mask_button)
         brush_row = QHBoxLayout()
         for widget in (
             self.brush_size_label,
@@ -1027,6 +1035,12 @@ class AutoMosaicWindow(QMainWindow):
             can_start and not self._mask_stroke_active and bool(detections)
             and owned is not None and len(owned) == len(detections)
         )
+        target_index = self.mask_target_combo.currentIndex()
+        self.inner_mask_button.setEnabled(
+            self.next_mask_button.isEnabled()
+            and 0 <= target_index < len(detections)
+            and detections[target_index].class_name == "vagina"
+        )
         for widget in (
             self.brush_size_label,
             self.brush_size_slider,
@@ -1060,6 +1074,7 @@ class AutoMosaicWindow(QMainWindow):
     def _reset_mask_history(self) -> None:
         self.mask_undo_history.clear()
         self._mask_candidates.clear()
+        self._mask_inner_ranges.clear()
         self.edit_detection_masks = None
         self._mask_stroke_active = False
         self._mask_stroke_recorded = False
@@ -1587,6 +1602,61 @@ class AutoMosaicWindow(QMainWindow):
 
         self._worker.submit(work)
 
+    def _inner_detection_mask(self):
+        if not self.inner_mask_button.isEnabled():
+            return
+        try:
+            settings = self._settings()
+        except ValueError as error:
+            self.status_label.setText(str(error))
+            return
+        index = self.mask_target_combo.currentIndex()
+        if not self.mask_edit_active:
+            self._toggle_mask_edit()
+        if not self.mask_edit_active or index < 0:
+            return
+        self.set_preview_mode("マスク範囲")
+        key = (index, settings.mask_threshold, settings.mask_expansion, settings.mask_smoothing)
+        if key in self._mask_inner_ranges:
+            wide, inner = self._mask_inner_ranges[key]
+            self._apply_inner_detection_mask(index, wide, inner)
+            return
+        image, embedding = self.mask_edit_original_bgr, self.mask_edit_embedding
+        box = self.current_result.detections[index].box
+        draft, generation = self.edited_mask, self.analysis_generation
+        self._set_busy(True, "内側の範囲を探しています…")
+
+        def work():
+            try:
+                wide, inner, encoded = self.pipeline.detection_inner_range(
+                    image, box, settings, embedding,
+                )
+                self.events.put(("mask_inner_range", (generation, draft, key, wide, inner, encoded)))
+            except Exception as error:
+                self.events.put(("mask_region_error", (generation, draft, error)))
+
+        self._worker.submit(work)
+
+    def _apply_inner_detection_mask(self, index, wide, inner):
+        if inner is None:
+            self.status_label.setText("内側の範囲が見つかりません。Shift+クリックで領域を指定できます。")
+            return
+        owned = list(self.edit_detection_masks)
+        current = owned[index]
+        replacement = wide if mask_iou(current, inner) >= mask_iou(current, wide) else inner
+        combined = self.edited_mask & ~current
+        owned[index] = replacement
+        for mask in owned:
+            combined |= mask
+        try:
+            self._apply_mask_edit(combined, owned)
+            label = "元の範囲" if replacement is wide else "内側の範囲"
+            self.status_label.setText(
+                f"対象 {index + 1}: {label}（Ctrl+Zで戻す）"
+            )
+        except ValueError as error:
+            self.status_label.setText(str(error))
+
     def _apply_next_detection_mask(self, index, candidates):
         if len(candidates) < 2:
             self.status_label.setText("別のマスク候補が見つかりません。Shift+クリックで領域を指定できます。")
@@ -1748,6 +1818,16 @@ class AutoMosaicWindow(QMainWindow):
                               for mask in masks) > 128 * 1024 * 1024:
                         del self._mask_candidates[next(iter(self._mask_candidates))]
                     self._apply_next_detection_mask(key[0], candidates)
+                elif kind == "mask_inner_range":
+                    generation, draft, key, wide, inner, embedding = payload
+                    if generation != self.analysis_generation:
+                        continue
+                    self._set_busy(False, "内側の範囲を取得しました")
+                    if draft is not self.edited_mask:
+                        continue
+                    self.mask_edit_embedding = embedding
+                    self._mask_inner_ranges[key] = (wide, inner)
+                    self._apply_inner_detection_mask(key[0], wide, inner)
                 elif kind == "mask_region":
                     generation, draft, erase, region, embedding = payload
                     if generation != self.analysis_generation:

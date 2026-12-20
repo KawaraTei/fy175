@@ -22,7 +22,9 @@ from auto_mosaic.model_catalog import (
 from auto_mosaic.segmenter import Sam2OnnxSegmenter
 from auto_mosaic.sidecar import load_sidecar
 from auto_mosaic.mask_selection import (
-    alternative_prompt_points, rank_alternative_masks, select_detection_mask,
+    INNER_RETRY_FILL, INNER_RETRY_SCALE, alternative_prompt_points, centered_inner_box,
+    choose_detection_mask, detection_box_fill, rank_alternative_masks, select_detection_mask,
+    select_vagina_inner_range, vagina_mask_needs_inner_range,
 )
 
 
@@ -84,11 +86,8 @@ class MosaicPipeline:
                 segmenter = self._get_segmenter()
                 embedding = segmenter.encode(image)
                 for detection in detections:
-                    candidate, fallback = select_detection_mask(
-                        segmenter.mask_candidates_from_box(
-                            embedding, detection.box, settings.mask_threshold
-                        ),
-                        image.shape[:2], detection.box, settings.mask_expansion, settings.mask_smoothing,
+                    candidate, fallback = self._mask_for_detection(
+                        segmenter, embedding, image.shape[:2], detection, settings,
                     )
                     fallback_count += int(fallback)
                     combined_mask |= candidate
@@ -150,6 +149,68 @@ class MosaicPipeline:
             return rank_alternative_masks(
                 candidates, original, box, settings.mask_expansion, settings.mask_smoothing,
             ), embedding
+
+    def detection_inner_range(self, image, box, settings, embedding=None):
+        """Wide box mask and a nested inner range for one detection."""
+        with self._lock:
+            segmenter = self._get_segmenter()
+            if embedding is None:
+                embedding = segmenter.encode(image)
+            candidates = segmenter.mask_candidates_from_box(
+                embedding, box, settings.mask_threshold,
+            )
+            wide, fallback = select_detection_mask(
+                candidates, image.shape[:2], box, settings.mask_expansion, settings.mask_smoothing,
+            )
+            base, _ = select_detection_mask(candidates, image.shape[:2], box, 0, 0)
+            current = wide if fallback else base
+            inner_candidates = segmenter.mask_candidates_from_box(
+                embedding, centered_inner_box(box), settings.mask_threshold,
+            )
+            retry = None
+            preview = select_vagina_inner_range(
+                inner_candidates, None, current, box, settings.mask_expansion, settings.mask_smoothing,
+            )
+            if preview is not None and detection_box_fill(preview, box) >= INNER_RETRY_FILL:
+                retry = segmenter.mask_candidates_from_box(
+                    embedding, centered_inner_box(box, INNER_RETRY_SCALE), settings.mask_threshold,
+                )
+            inner = select_vagina_inner_range(
+                inner_candidates, retry, current, box, settings.mask_expansion, settings.mask_smoothing,
+            )
+            return wide, inner, embedding
+
+    def _mask_for_detection(self, segmenter, embedding, shape, detection, settings):
+        candidates = segmenter.mask_candidates_from_box(
+            embedding, detection.box, settings.mask_threshold,
+        )
+        inner_candidates = None
+        if detection.class_name == "vagina":
+            preview, fallback = select_detection_mask(
+                candidates, shape, detection.box, 0, 0,
+            )
+            if vagina_mask_needs_inner_range(preview, detection.box, fallback):
+                inner_candidates = self._inner_candidates(
+                    segmenter, embedding, detection.box, preview, settings,
+                )
+        return choose_detection_mask(
+            candidates, shape, detection.box, settings.mask_expansion, settings.mask_smoothing,
+            detection.class_name, inner_candidates,
+        )
+
+    def _inner_candidates(self, segmenter, embedding, box, current, settings):
+        primary = segmenter.mask_candidates_from_box(
+            embedding, centered_inner_box(box), settings.mask_threshold,
+        )
+        preview = select_vagina_inner_range(
+            primary, None, current, box, settings.mask_expansion, settings.mask_smoothing,
+        )
+        if preview is None or detection_box_fill(preview, box) < INNER_RETRY_FILL:
+            return primary
+        retry = segmenter.mask_candidates_from_box(
+            embedding, centered_inner_box(box, INNER_RETRY_SCALE), settings.mask_threshold,
+        )
+        return primary, retry
 
     def save(
         self,

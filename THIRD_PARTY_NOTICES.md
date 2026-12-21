@@ -50,7 +50,7 @@ AGPL license. Review their distribution terms and compatibility with the
 application license before publishing a GPU binary; the local build is not a
 completed redistribution review.
 
-The public 1.1.1 Windows ZIP uses the CPU edition of ONNX Runtime. It does not
+The public 1.1.2 Windows ZIP uses the CPU edition of ONNX Runtime. It does not
 include NVIDIA CUDA or cuDNN runtime DLLs. GPU setup remains available for local
 source builds; the application license is unchanged.
 

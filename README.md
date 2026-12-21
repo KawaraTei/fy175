@@ -3,7 +3,7 @@
 画像・動画の対象を自動検出し、モザイクまたはぼかしを適用するデスクトップアプリです。
 画像は外部へ送信せず、すべてローカルで処理します。
 
-**[最新版 1.1.1をダウンロード](https://github.com/KawaraTei/fy175/releases/tag/1.1.1)** — Windows CPU版。
+**[最新版 1.1.2をダウンロード](https://github.com/KawaraTei/fy175/releases/tag/1.1.2)** — Windows CPU版。
 macOS・NVIDIA GPUは[ソース版](docs/DEVELOPMENT.md)をご利用ください。
 
 ## できること
@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/381532db-beb5-4870-8bde-77b360c8f93e
 
 ### Windows配布版を使う
 
-1. [リリースページ](https://github.com/KawaraTei/fy175/releases/tag/1.1.1)から `FY175AutoMosaic.zip` をダウンロードして展開します。
+1. [リリースページ](https://github.com/KawaraTei/fy175/releases/tag/1.1.2)から `FY175AutoMosaic.zip` をダウンロードして展開します。
 2. `FY175AutoMosaic` フォルダ内の `FY175AutoMosaic.exe` を起動します。
 
 モデルと必要なファイルを同梱しています。EXEだけを移動せず、フォルダ全体をそのまま使用してください。
@@ -71,7 +71,7 @@ MacではCtrlはCmd、AltはOptionです。「次のマスク候補」と「内�
 - [操作ガイド](docs/USAGE.md)：マスク調整、`.fy`、PSD/CLIP、動画の編集と保存
 - [ソース版のセットアップとビルド](docs/DEVELOPMENT.md)／[macOS](MACOS.md)
 - [エージェント向けHTTP API](AGENT_INTERFACE.md)：`--agent-api` を付けて起動し、`http://127.0.0.1:8765/` から操作手順を取得
-- [1.1.1の変更点](RELEASE_NOTES_1.1.1.md)
+- [1.1.2の変更点](RELEASE_NOTES_1.1.2.md)
 
 ## ライセンス
 

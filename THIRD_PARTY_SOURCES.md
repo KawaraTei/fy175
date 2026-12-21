@@ -1,6 +1,6 @@
-# Third-party sources for FY175AutoMosaic 1.1.1
+# Third-party sources for FY175AutoMosaic 1.1.2
 
-## Layer support in 1.1.1
+## Layer support
 
 The Windows release includes `psdparse==0.13.0` and `clipparse==0.2.0`.
 Both upstream projects use the MIT license; the notices are retained in `LICENSES`.
@@ -22,15 +22,15 @@ sources, the pybind11 notice, and a separate `layers/SOURCE_MANIFEST.json`.
 The Windows `FY175AutoMosaic.zip` is the CPU build. It contains no NVIDIA CUDA
 or cuDNN runtime DLLs. The source application's AGPL-3.0-only license is unchanged.
 
-The companion [ThirdPartySources.zip](https://github.com/KawaraTei/fy175/releases/download/1.1.1/ThirdPartySources.zip)
+The companion [ThirdPartySources.zip](https://github.com/KawaraTei/fy175/releases/download/1.1.2/ThirdPartySources.zip)
 provides the source archives, fixed build recipes, source inventory and SHA-256
 hashes for the bundled FFmpeg tools and Qt/PySide libraries. It is not required
 to run the application. Original notices are also in `LICENSES/third-party/`
 inside the Windows ZIP.
 
-The FFmpeg and Qt/PySide versions are unchanged from 1.1.0. Their source materials
-and original notices are reused from that release, with binary hashes checked
-against the new package. The added layer materials have their own inventory.
+The FFmpeg, Qt/PySide and layer libraries are unchanged from 1.1.1. Their binary
+hashes were checked against that release. The source archives and notices are
+reused, including the separate inventory for the layer libraries.
 
 ## FFmpeg / ffprobe
 
